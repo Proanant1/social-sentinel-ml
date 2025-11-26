@@ -1,30 +1,45 @@
-# server.py - Social Sentinel Guard Cloud ML Engine
+# server.py - Social Sentinel Guard Cloud ML Engine (Fully Fixed)
 
 import os
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel
 from typing import Dict, Any, List
 from datetime import datetime
 
-# ------------------ APP SETUP ------------------
+# ---------------- APP CONFIG ----------------
 
 app = FastAPI(
     title="Social Sentinel Guard ML API",
-    description="AI engine for detecting fake profiles, bot behavior and impersonation risk.",
-    version="1.0.0"
+    description="Cloud AI engine for fake profile, bot and impersonation detection",
+    version="1.0.0",
+    docs_url="/docs",
+    redoc_url="/redoc",
+    openapi_url="/openapi.json"
 )
 
+# ✅ CORS FIX FOR CHROME EXTENSION
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_origin_regex="chrome-extension://.*",
     allow_methods=["*"],
     allow_headers=["*"],
+    allow_credentials=True,
 )
 
-# ------------------ DATA MODELS ------------------
+# ✅ PREFLIGHT HANDLER (Fixes Failed OPTIONS request)
+@app.options("/{path:path}")
+async def preflight_handler(path: str, request: Request):
+    return {}
+
+# ✅ ROOT ENDPOINT (Stops 404 spam)
+@app.get("/")
+def home():
+    return {"status": "Social Sentinel Guard API is LIVE ✅"}
+
+# ---------------- DATA MODELS ----------------
 
 class FeaturePayload(BaseModel):
     features: Dict[str, Any]
@@ -37,112 +52,90 @@ class ReportPayload(BaseModel):
     features: Dict[str, Any]
     ml: Dict[str, Any]
 
-# ------------------ CORE AI LOGIC ------------------
+# ---------------- CORE AI ENGINE ----------------
 
 def compute_scores(f: Dict[str, Any]):
     risk = 0.0
     bot_prob = 0.0
     impersonation = 0.0
 
-    details: List[str] = []
-    impersonation_alerts: List[str] = []
-    osint: List[str] = []
+    details = []
+    impersonation_alerts = []
+    osint_notes = []
 
-    platform = f.get("platform")
     followers = f.get("followerCount") or f.get("connectionsApprox")
     following = f.get("followingCount")
     age = f.get("accountAgeDays")
     bio_len = f.get("bioLength") or f.get("aboutLength") or 0
     has_photo = f.get("hasProfilePhoto")
     entropy = f.get("usernameEntropy") or 0
-    name = (f.get("fullName") or "").lower()
     headline = (f.get("headline") or "").lower()
+    name = (f.get("fullName") or "").lower()
 
-    # ---- Risk Heuristics ----
+    # --- RISK HEURISTICS ---
 
-    if age is not None and age < 30:
+    if age and age < 30:
         risk += 0.4
         bot_prob += 0.4
-        details.append("Account created very recently")
+        details.append("Account is very new")
 
-    if followers is not None and following is not None:
-        if followers < 50 and following > 200:
-            risk += 0.3
-            bot_prob += 0.4
-            details.append("Follower/following ratio highly abnormal")
+    if followers and following and followers < 50 and following > 200:
+        risk += 0.3
+        bot_prob += 0.4
+        details.append("Abnormal follower / following ratio")
 
     if not has_photo:
         risk += 0.2
-        bot_prob += 0.1
         details.append("Profile photo missing")
 
     if bio_len < 15:
         risk += 0.2
-        bot_prob += 0.1
-        details.append("Very short or empty bio")
+        details.append("Extremely short bio")
 
     if entropy > 4.0:
-        risk += 0.2
-        bot_prob += 0.2
-        details.append("Username pattern appears random")
+        risk += 0.3
+        bot_prob += 0.3
+        details.append("Username seems auto-generated")
 
-    # ---- Impersonation Heuristics ----
+    # --- IMPERSONATION ---
 
-    if platform == "linkedin":
-        if "ceo" in headline and followers and followers < 100:
-            impersonation += 0.4
-            impersonation_alerts.append("Claims CEO role but has very small network")
+    if "official" in name or "support" in name:
+        impersonation += 0.4
+        impersonation_alerts.append("Suspicious brand-style naming")
 
-        if "recruiter" in headline and followers and followers < 50:
-            impersonation += 0.3
-            impersonation_alerts.append("Recruiter claim with low connections")
+    if "ceo" in headline and (followers and followers < 100):
+        impersonation += 0.4
+        impersonation_alerts.append("Claims high role but low reach")
 
-        if any(word in name for word in ["support", "helpdesk", "security team"]):
-            impersonation += 0.3
-            impersonation_alerts.append("Name resembles brand/support account")
+    # --- OSINT ---
 
-    if platform == "twitter":
-        display = (f.get("displayName") or "").lower()
-        if "official" in display and followers and followers < 20:
-            impersonation += 0.4
-            impersonation_alerts.append("Uses 'official' with extremely low following")
-
-    # ---- OSINT Insights ----
-
-    if age:
-        osint.append(f"Approx. account age: {age} days.")
     if followers:
-        osint.append(f"Estimated reach: {followers} followers/connections.")
-    if f.get("headline"):
-        osint.append(f"Claimed role: {f.get('headline')}")
-
-    # ---- Normalize ----
-
-    risk = min(1.0, risk)
-    bot_prob = min(1.0, bot_prob)
-    impersonation = min(1.0, impersonation)
+        osint_notes.append(f"Estimated reach: {followers}")
+    if headline:
+        osint_notes.append(f"Claims role: {headline}")
+    if age:
+        osint_notes.append(f"Account age: {age} days")
 
     return {
-        "riskScore": risk,
-        "botProbability": bot_prob,
-        "impersonationRisk": impersonation,
+        "riskScore": min(1.0, risk),
+        "botProbability": min(1.0, bot_prob),
+        "impersonationRisk": min(1.0, impersonation),
         "details": details,
         "impersonationAlerts": impersonation_alerts,
-        "osintInsights": osint
+        "osintInsights": osint_notes
     }
 
-# ------------------ API ENDPOINTS ------------------
+# ---------------- API ROUTES ----------------
 
 @app.post("/score")
 def score_account(payload: FeaturePayload):
-    result = compute_scores(payload.features)
-    return result
+    return compute_scores(payload.features)
 
 
 @app.post("/train")
 def train_account(payload: TrainPayload):
-    print("TRAINING SAMPLE:", payload.label, payload.features.get("url"))
-    return {"ok": True, "message": "Training sample stored."}
+    print("Training stored:", payload.label)
+    return {"ok": True}
 
 
 @app.post("/report")
@@ -151,33 +144,35 @@ def generate_report(payload: ReportPayload):
     from reportlab.pdfgen import canvas
     from io import BytesIO
 
-    buf = BytesIO()
-    c = canvas.Canvas(buf, pagesize=A4)
-    w, h = A4
+    buffer = BytesIO()
+    c = canvas.Canvas(buffer, pagesize=A4)
+    width, height = A4
 
     f = payload.features
     ml = payload.ml
 
-    y = h - 40
+    y = height - 40
+
     c.setFont("Helvetica-Bold", 16)
     c.drawString(40, y, "Social Sentinel Guard - Security Report")
-    y -= 20
 
+    y -= 20
     c.setFont("Helvetica", 10)
     c.drawString(40, y, f"Generated: {datetime.utcnow().isoformat()} UTC")
+
     y -= 15
     c.drawString(40, y, f"Profile URL: {f.get('url')}")
     y -= 15
     c.drawString(40, y, f"Platform: {f.get('platform')}")
+
     y -= 25
+    c.drawString(40, y, f"Risk Score: {round(ml.get('riskScore', 0)*100)}%")
+    y -= 12
+    c.drawString(40, y, f"Bot Probability: {round(ml.get('botProbability', 0)*100)}%")
+    y -= 12
+    c.drawString(40, y, f"Impersonation Risk: {round(ml.get('impersonationRisk', 0)*100)}%")
 
-    c.drawString(40, y, f"Risk Score: {round(ml.get('riskScore', 0)*100)} / 100")
-    y -= 12
-    c.drawString(40, y, f"Bot Probability: {round(ml.get('botProbability', 0)*100)} %")
-    y -= 12
-    c.drawString(40, y, f"Impersonation Risk: {round(ml.get('impersonationRisk', 0)*100)} %")
     y -= 20
-
     c.drawString(40, y, "Key Findings:")
     y -= 15
 
@@ -185,14 +180,8 @@ def generate_report(payload: ReportPayload):
         c.drawString(50, y, f"- {d}")
         y -= 12
 
-    c.drawString(40, y, "Impersonation Signals:")
-    y -= 15
-
-    for i in ml.get("impersonationAlerts", []):
-        c.drawString(50, y, f"- {i}")
-        y -= 12
-
-    c.drawString(40, y, "OSINT Notes:")
+    y -= 10
+    c.drawString(40, y, "OSINT Insights:")
     y -= 15
 
     for o in ml.get("osintInsights", []):
@@ -200,8 +189,9 @@ def generate_report(payload: ReportPayload):
         y -= 12
 
     c.save()
-    pdf = buf.getvalue()
-    buf.close()
+
+    pdf = buffer.getvalue()
+    buffer.close()
 
     return Response(
         content=pdf,
@@ -209,7 +199,7 @@ def generate_report(payload: ReportPayload):
         headers={"Content-Disposition": "attachment; filename=sentinel_report.pdf"}
     )
 
-# ------------------ CLOUD RUNNER ------------------
+# ---------------- CLOUD RUNNER ----------------
 
 if __name__ == "__main__":
     import uvicorn
